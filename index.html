@@ -9,6 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <meta name="theme-color" content="#111111" />
 </head>
 <body>
   <header class="topbar">
@@ -49,7 +52,10 @@
           <h1>Your Stories</h1>
           <p class="subtitle">Write together, one paragraph at a time.</p>
         </div>
-        <button id="btn-new-story" class="btn-primary">+ New Story</button>
+        <div class="dashboard-actions">
+          <button id="btn-import" class="btn-ghost">Import</button>
+          <button id="btn-new-story" class="btn-primary">+ New Story</button>
+        </div>
       </div>
       <div class="search-bar">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -58,6 +64,9 @@
         </svg>
         <input id="search-input" type="search" placeholder="Search stories..." aria-label="Search stories" />
       </div>
+      <div id="goal-widget" class="goal-widget"></div>
+      <div id="tag-filter" class="tag-chips hidden"></div>
+      <input id="import-file" type="file" accept=".json,application/json" class="hidden" />
       <div id="stories-list" class="stories-list"></div>
       <div id="empty-stories" class="empty-state hidden">
         <svg class="empty-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -74,6 +83,8 @@
       <div class="story-header">
         <button id="btn-back" class="btn-ghost">← Back</button>
         <div class="story-header-actions">
+          <button id="btn-edit-story" class="btn-ghost small">Edit</button>
+          <button id="btn-share" class="btn-ghost small">Share</button>
           <button id="btn-export" class="btn-ghost small">Export</button>
           <button id="btn-history" class="btn-ghost small">History</button>
         </div>
@@ -88,11 +99,22 @@
             <button id="btn-new-chapter" class="btn-ghost small" aria-label="Add chapter">+</button>
           </div>
           <ul id="chapters-list"></ul>
+          <div class="chapters-header notes-header">
+            <h3>Notes</h3>
+            <button id="btn-new-note" class="btn-ghost small" aria-label="Add note">+</button>
+          </div>
+          <ul id="notes-list"></ul>
         </aside>
 
         <div class="editor-panel">
           <div class="editor-header">
             <input id="chapter-title" class="chapter-title-input" placeholder="Chapter title..." />
+            <div class="rt-toolbar" role="toolbar" aria-label="Formatting">
+              <button class="icon-btn rt-btn rt-bold" data-cmd="bold" title="Bold (Ctrl+B)" aria-label="Bold">B</button>
+              <button class="icon-btn rt-btn rt-italic" data-cmd="italic" title="Italic (Ctrl+I)" aria-label="Italic">I</button>
+              <button class="icon-btn rt-btn rt-underline" data-cmd="underline" title="Underline (Ctrl+U)" aria-label="Underline">U</button>
+              <button class="icon-btn rt-btn" data-cmd="insertUnorderedList" title="Bullet list" aria-label="Bullet list">•</button>
+            </div>
             <button id="btn-focus" class="icon-btn" title="Focus mode" aria-label="Focus mode">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"></path>

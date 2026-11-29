@@ -3,6 +3,11 @@ const THEME_KEY = "storytogether_theme";
 const SAVE_DELAY_MS = 400;
 const HISTORY_LIMIT = 20;
 const WORDS_PER_MINUTE = 200;
+const DAY_MS = 86400000;
+const SYNC_CHANNEL = "storytogether_sync";
+const SHARE_PREFIX = "#story=";
+const DEFAULT_DAILY_GOAL = 300;
+const RICH_TEXT_TAGS = new Set(["B", "STRONG", "I", "EM", "U", "UL", "OL", "LI", "BR", "DIV", "P"]);
 
 const AUTHOR_COLORS = { you: "#3b82f6", friend: "#10b981" };
 const AUTHOR_LABELS = { you: "You", friend: "Friend" };
@@ -13,6 +18,9 @@ let currentStoryId = null;
 let currentChapterId = null;
 let saveTimer = null;
 let modalResolver = null;
+let activeTag = "";
+let syncChannel = null;
+const CLIENT_ID = uid();
 
 /* ---------- Storage ---------- */
 function readStorage(key) {
@@ -33,17 +41,32 @@ function writeStorage(key, value) {
 }
 
 function normalizeState(raw) {
-  if (!raw || !Array.isArray(raw.stories)) return { stories: [] };
+  if (!raw || !Array.isArray(raw.stories)) return normalizeState({ stories: [] });
   const now = Date.now();
   raw.stories.forEach((story) => {
     story.chapters = Array.isArray(story.chapters) ? story.chapters : [];
     story.createdAt = story.createdAt || now;
     story.updatedAt = story.updatedAt || now;
+    story.tags = Array.isArray(story.tags) ? story.tags : [];
+    story.notes = Array.isArray(story.notes) ? story.notes : [];
     story.chapters.forEach((ch) => {
       ch.paragraphs = Array.isArray(ch.paragraphs) ? ch.paragraphs : [];
       ch.history = Array.isArray(ch.history) ? ch.history : [];
+      ch.paragraphs.forEach((p) => {
+        p.comments = Array.isArray(p.comments) ? p.comments : [];
+      });
     });
   });
+  if (!raw.profiles || typeof raw.profiles !== "object") {
+    raw.profiles = { you: { name: "You" }, friend: { name: "Friend" } };
+  }
+  raw.settings = raw.settings && typeof raw.settings === "object" ? raw.settings : {};
+  if (!Number.isFinite(raw.settings.dailyGoal) || raw.settings.dailyGoal <= 0) {
+    raw.settings.dailyGoal = DEFAULT_DAILY_GOAL;
+  }
+  raw.stats = raw.stats && typeof raw.stats === "object" ? raw.stats : {};
+  raw.stats.days = raw.stats.days && typeof raw.stats.days === "object" ? raw.stats.days : {};
+  if (!Number.isFinite(raw.stats.lastTotal)) raw.stats.lastTotal = 0;
   return raw;
 }
 
@@ -56,12 +79,15 @@ function loadState() {
       console.warn("Could not parse saved state", err);
     }
   }
-  return { stories: [] };
+  return normalizeState({ stories: [] });
 }
 
 function saveState() {
+  trackDailyWords();
   writeStorage(STORAGE_KEY, JSON.stringify(state));
   setSaveStatus("Saved", "saved");
+  broadcastState();
+  renderGoalWidget();
 }
 
 function scheduleSave() {
@@ -109,6 +135,90 @@ function relativeTime(ts) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   if (s < 604800) return `${Math.floor(s / 86400)}d ago`;
   return new Date(ts).toLocaleDateString();
+}
+
+function authorLabel(key) {
+  const profile = state.profiles && state.profiles[key];
+  return (profile && profile.name) || AUTHOR_LABELS[key] || "Unknown";
+}
+
+function dayKey(ts = Date.now()) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function totalStoryWords(story) {
+  return story.chapters.reduce(
+    (sum, ch) => sum + ch.paragraphs.reduce((s, p) => s + countWords(p.text), 0),
+    0
+  );
+}
+
+function parseTags(value) {
+  return [...new Set(String(value).split(",").map((t) => t.trim().toLowerCase()).filter(Boolean))];
+}
+
+function sanitizeHtml(html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = String(html || "");
+  const clean = (node) => {
+    Array.from(node.childNodes).forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) return;
+      if (child.nodeType !== Node.ELEMENT_NODE) {
+        child.remove();
+        return;
+      }
+      if (child.tagName === "SCRIPT" || child.tagName === "STYLE") {
+        child.remove();
+        return;
+      }
+      if (!RICH_TEXT_TAGS.has(child.tagName)) {
+        while (child.firstChild) node.insertBefore(child.firstChild, child);
+        child.remove();
+        clean(node);
+        return;
+      }
+      Array.from(child.attributes).forEach((attr) => child.removeAttribute(attr.name));
+      clean(child);
+    });
+  };
+  clean(tpl.content);
+  return tpl.innerHTML;
+}
+
+function htmlToMarkdown(html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = sanitizeHtml(html);
+  const convert = (node) =>
+    Array.from(node.childNodes)
+      .map((child) => {
+        if (child.nodeType === Node.TEXT_NODE) return child.textContent;
+        if (child.nodeType !== Node.ELEMENT_NODE) return "";
+        const inner = convert(child);
+        switch (child.tagName) {
+          case "B":
+          case "STRONG": return `**${inner}**`;
+          case "I":
+          case "EM": return `*${inner}*`;
+          case "LI": return `\n- ${inner}`;
+          case "BR": return "\n";
+          case "DIV":
+          case "P": return `\n${inner}`;
+          default: return inner;
+        }
+      })
+      .join("");
+  return convert(tpl.content).replace(/\n{2,}/g, "\n").trim();
+}
+
+function encodeShare(story) {
+  // escape/unescape makes btoa/atob safe for UTF-8 text
+  return btoa(unescape(encodeURIComponent(JSON.stringify(story))));
+}
+
+function decodeShare(encoded) {
+  return JSON.parse(decodeURIComponent(escape(atob(encoded))));
 }
 
 function getCurrentStory() {
@@ -217,14 +327,18 @@ function renderDashboard(filter = "") {
   const list = document.getElementById("stories-list");
   const empty = document.getElementById("empty-stories");
   list.innerHTML = "";
+  renderTagFilter();
+  renderGoalWidget();
 
   const q = filter.trim().toLowerCase();
   const stories = state.stories
     .filter((s) => {
+      if (activeTag && !(s.tags || []).includes(activeTag)) return false;
       if (!q) return true;
       return (
         s.title.toLowerCase().includes(q) ||
-        (s.description || "").toLowerCase().includes(q)
+        (s.description || "").toLowerCase().includes(q) ||
+        (s.tags || []).some((t) => t.includes(q))
       );
     })
     .slice()
@@ -254,10 +368,7 @@ function renderDashboard(filter = "") {
 
     const chapterCount = story.chapters.length;
     const chapterLabel = chapterCount === 1 ? "1 chapter" : `${chapterCount} chapters`;
-    const totalWords = story.chapters.reduce(
-      (sum, ch) => sum + ch.paragraphs.reduce((s, p) => s + countWords(p.text), 0),
-      0
-    );
+    const totalWords = totalStoryWords(story);
 
     card.innerHTML =
       `<h3>${escapeHtml(story.title)}</h3>` +
@@ -269,6 +380,18 @@ function renderDashboard(filter = "") {
       `<span class="dot"></span>` +
       `<span>${relativeTime(story.updatedAt || story.createdAt || Date.now())}</span>` +
       `</div>`;
+
+    if ((story.tags || []).length) {
+      const tags = document.createElement("div");
+      tags.className = "story-tags";
+      story.tags.forEach((t) => {
+        const chip = document.createElement("span");
+        chip.className = "tag-chip";
+        chip.textContent = t;
+        tags.appendChild(chip);
+      });
+      card.appendChild(tags);
+    }
 
     const del = document.createElement("button");
     del.className = "btn-delete-card";
@@ -294,6 +417,86 @@ function renderDashboard(filter = "") {
     card.addEventListener("click", () => openStory(story.id));
     list.appendChild(card);
   });
+}
+
+/* ---------- Tags & writing goals ---------- */
+function renderTagFilter() {
+  const wrap = document.getElementById("tag-filter");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  const tags = [...new Set(state.stories.flatMap((s) => s.tags || []))].sort();
+  if (activeTag && !tags.includes(activeTag)) activeTag = "";
+  wrap.classList.toggle("hidden", tags.length === 0);
+  tags.forEach((tag) => {
+    const chip = document.createElement("button");
+    chip.className = "tag-chip" + (tag === activeTag ? " active" : "");
+    chip.textContent = tag;
+    chip.addEventListener("click", () => {
+      activeTag = activeTag === tag ? "" : tag;
+      renderDashboard(document.getElementById("search-input").value);
+    });
+    wrap.appendChild(chip);
+  });
+}
+
+function trackDailyWords() {
+  const total = state.stories.reduce((sum, s) => sum + totalStoryWords(s), 0);
+  const delta = total - (state.stats.lastTotal || 0);
+  if (delta > 0) {
+    const key = dayKey();
+    state.stats.days[key] = (state.stats.days[key] || 0) + delta;
+  }
+  state.stats.lastTotal = total;
+}
+
+function currentStreak() {
+  const goal = state.settings.dailyGoal;
+  let streak = 0;
+  let ts = Date.now();
+  if ((state.stats.days[dayKey(ts)] || 0) < goal) ts -= DAY_MS;
+  while ((state.stats.days[dayKey(ts)] || 0) >= goal) {
+    streak += 1;
+    ts -= DAY_MS;
+  }
+  return streak;
+}
+
+function renderGoalWidget() {
+  const wrap = document.getElementById("goal-widget");
+  if (!wrap) return;
+  const goal = state.settings.dailyGoal;
+  const today = state.stats.days[dayKey()] || 0;
+  const pct = Math.min(100, Math.round((today / goal) * 100));
+  const streak = currentStreak();
+  wrap.innerHTML =
+    `<div class="goal-meta">` +
+    `<span>Daily goal: ${today} / ${goal} words</span>` +
+    `<span>${streak > 0 ? `🔥 ${streak}-day streak` : "No streak yet"}</span>` +
+    `</div>` +
+    `<div class="goal-bar"><div class="goal-fill" style="width:${pct}%"></div></div>`;
+  const btn = document.createElement("button");
+  btn.className = "btn-ghost small";
+  btn.textContent = "Set goal";
+  btn.addEventListener("click", promptDailyGoal);
+  wrap.querySelector(".goal-meta").appendChild(btn);
+}
+
+async function promptDailyGoal() {
+  const value = await openPrompt({
+    title: "Daily word goal",
+    placeholder: "e.g. 300",
+    defaultValue: String(state.settings.dailyGoal),
+    confirmText: "Save",
+  });
+  if (value === null) return;
+  const goal = parseInt(value, 10);
+  if (!Number.isFinite(goal) || goal <= 0) {
+    toast("Enter a positive number", "error");
+    return;
+  }
+  state.settings.dailyGoal = goal;
+  saveState();
+  toast("Goal updated", "success");
 }
 
 /* ---------- Story view ---------- */
@@ -325,6 +528,7 @@ function openStory(storyId) {
   document.getElementById("btn-exit-focus").classList.add("hidden");
 
   renderChapters();
+  renderNotes();
   renderEditor();
 }
 
@@ -376,28 +580,47 @@ function renderEditor() {
     meta.innerHTML =
       `<span class="author-dot" style="background:${
         AUTHOR_COLORS[para.author] || "#cbd5e1"
-      }"></span>${AUTHOR_LABELS[para.author] || "Unknown"}`;
+      }"></span>${authorLabel(para.author)}`;
+
+    const commentBtn = document.createElement("button");
+    commentBtn.className = "comment-btn";
+    const commentCount = (para.comments || []).length;
+    commentBtn.textContent = commentCount ? `💬 ${commentCount}` : "💬";
+    commentBtn.title = "Comments";
+    commentBtn.setAttribute("aria-label", "Comments");
+    commentBtn.addEventListener("click", () => openComments(chapter, idx));
+    meta.appendChild(commentBtn);
 
     const content = document.createElement("div");
     content.className = "paragraph-content";
     content.contentEditable = "true";
     content.dataset.index = String(idx);
-    content.textContent = para.text || "";
+    if (para.html) content.innerHTML = sanitizeHtml(para.html);
+    else content.textContent = para.text || "";
 
     content.addEventListener("input", () => {
-      const target = chapter.paragraphs[idx];
+      const live = getCurrentChapter() || chapter;
+      const target = live.paragraphs[idx];
       if (!target) return;
       target.text = content.textContent;
-      story_updated(chapter);
+      target.html = sanitizeHtml(content.innerHTML);
+      story_updated(live);
       updateWordCount();
       scheduleSave();
     });
 
+    content.addEventListener("paste", (event) => {
+      event.preventDefault();
+      const text = (event.clipboardData || window.clipboardData).getData("text/plain");
+      document.execCommand("insertText", false, text);
+    });
+
     content.addEventListener("keydown", (event) => {
+      const live = getCurrentChapter() || chapter;
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
-        chapter.paragraphs.splice(idx + 1, 0, { author: currentAuthor, text: "" });
-        story_updated(chapter);
+        live.paragraphs.splice(idx + 1, 0, { author: currentAuthor, text: "" });
+        story_updated(live);
         saveState();
         renderEditor();
         focusParagraph(idx + 1);
@@ -406,11 +629,11 @@ function renderEditor() {
       if (
         event.key === "Backspace" &&
         content.textContent === "" &&
-        chapter.paragraphs.length > 1
+        live.paragraphs.length > 1
       ) {
         event.preventDefault();
-        chapter.paragraphs.splice(idx, 1);
-        story_updated(chapter);
+        live.paragraphs.splice(idx, 1);
+        story_updated(live);
         saveState();
         renderEditor();
         focusParagraph(Math.max(0, idx - 1));
@@ -531,6 +754,290 @@ function showHistory() {
   });
 }
 
+/* ---------- Comments ---------- */
+function openComments(chapter, index) {
+  const para = chapter.paragraphs[index];
+  if (!para) return;
+  para.comments = para.comments || [];
+
+  const wrap = document.createElement("div");
+  const list = document.createElement("div");
+  list.className = "comment-list";
+
+  const renderList = () => {
+    list.innerHTML = "";
+    if (para.comments.length === 0) {
+      list.innerHTML = "<p>No comments yet.</p>";
+      return;
+    }
+    para.comments.forEach((comment) => {
+      const item = document.createElement("div");
+      item.className = "comment-item";
+      const meta = document.createElement("div");
+      meta.className = "comment-meta";
+      meta.textContent = `${authorLabel(comment.author)} · ${relativeTime(comment.timestamp)}`;
+      const text = document.createElement("div");
+      text.className = "comment-text";
+      text.textContent = comment.text;
+      const del = document.createElement("button");
+      del.className = "modal-btn";
+      del.textContent = "✕";
+      del.setAttribute("aria-label", "Delete comment");
+      del.addEventListener("click", () => {
+        para.comments = para.comments.filter((c) => c.id !== comment.id);
+        story_updated(chapter);
+        saveState();
+        renderList();
+        renderEditor();
+      });
+      item.appendChild(meta);
+      item.appendChild(text);
+      item.appendChild(del);
+      list.appendChild(item);
+    });
+  };
+  renderList();
+
+  const form = document.createElement("div");
+  form.className = "comment-form";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.placeholder = `Comment as ${authorLabel(currentAuthor)}...`;
+  const addBtn = document.createElement("button");
+  addBtn.className = "modal-btn primary";
+  addBtn.textContent = "Add";
+  const addComment = () => {
+    const text = input.value.trim();
+    if (!text) return;
+    para.comments.push({ id: uid(), author: currentAuthor, text, timestamp: Date.now() });
+    input.value = "";
+    story_updated(chapter);
+    saveState();
+    renderList();
+    renderEditor();
+  };
+  addBtn.addEventListener("click", addComment);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addComment();
+  });
+  form.appendChild(input);
+  form.appendChild(addBtn);
+
+  wrap.appendChild(list);
+  wrap.appendChild(form);
+  openModal({
+    title: "Paragraph comments",
+    body: wrap,
+    actions: [{ label: "Close", value: null, variant: "" }],
+    onMount: () => input.focus(),
+  });
+}
+
+/* ---------- Story notes (wiki) ---------- */
+function renderNotes() {
+  const story = getCurrentStory();
+  if (!story) return;
+  const list = document.getElementById("notes-list");
+  if (!list) return;
+  list.innerHTML = "";
+  (story.notes || []).forEach((note) => {
+    const li = document.createElement("li");
+    li.className = "chapter-item";
+    li.textContent = note.title || "Untitled note";
+    li.title = note.title || "Untitled note";
+    li.addEventListener("click", () => openNoteEditor(note));
+    list.appendChild(li);
+  });
+}
+
+function openNoteEditor(note) {
+  const story = getCurrentStory();
+  if (!story) return;
+  const wrap = document.createElement("div");
+  const title = document.createElement("input");
+  title.type = "text";
+  title.placeholder = "Note title (character, place...)";
+  title.value = note.title || "";
+  const text = document.createElement("textarea");
+  text.placeholder = "Details, traits, plot points...";
+  text.value = note.text || "";
+  wrap.appendChild(title);
+  wrap.appendChild(text);
+
+  openModal({
+    title: "Story note",
+    body: wrap,
+    actions: [
+      { label: "Delete", value: "delete", variant: "danger" },
+      { label: "Cancel", value: null, variant: "" },
+      { label: "Save", value: "save", variant: "primary" },
+    ],
+    onMount: () => title.focus(),
+  }).then((value) => {
+    if (value === "delete") {
+      story.notes = story.notes.filter((n) => n.id !== note.id);
+      story_updated(null);
+      saveState();
+      renderNotes();
+      toast("Note deleted", "success");
+      return;
+    }
+    if (value !== "save") return;
+    note.title = title.value.trim();
+    note.text = text.value;
+    story_updated(null);
+    saveState();
+    renderNotes();
+    toast("Note saved", "success");
+  });
+}
+
+/* ---------- Sharing & import ---------- */
+function shareStory() {
+  const story = getCurrentStory();
+  if (!story) return;
+  leaveCurrentChapter();
+  const base = location.href.split("#")[0];
+  const link = `${base}${SHARE_PREFIX}${encodeShare(story)}`;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(
+      () => toast("Share link copied", "success"),
+      () => promptShareLink(link)
+    );
+  } else {
+    promptShareLink(link);
+  }
+}
+
+function promptShareLink(link) {
+  const wrap = document.createElement("div");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = link;
+  input.readOnly = true;
+  wrap.appendChild(input);
+  openModal({
+    title: "Copy share link",
+    body: wrap,
+    actions: [{ label: "Close", value: null, variant: "" }],
+    onMount: () => input.select(),
+  });
+}
+
+function addImportedStories(stories) {
+  stories.forEach((story) => {
+    if (state.stories.some((s) => s.id === story.id)) story.id = uid();
+    state.stories.push(story);
+  });
+  saveState();
+  renderDashboard(document.getElementById("search-input").value);
+}
+
+function importSharedStory() {
+  if (!location.hash.startsWith(SHARE_PREFIX)) return;
+  const encoded = location.hash.slice(SHARE_PREFIX.length);
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (err) {
+    console.warn("Could not clear share hash", err);
+  }
+  let normalized;
+  try {
+    const story = decodeShare(encoded);
+    normalized = normalizeState({ stories: [story] }).stories[0];
+  } catch (err) {
+    console.warn("Could not decode share link", err);
+    toast("Invalid share link", "error");
+    return;
+  }
+  if (!normalized || !normalized.title) {
+    toast("Invalid share link", "error");
+    return;
+  }
+  openConfirm({
+    title: "Import shared story?",
+    message: `"${normalized.title}" will be added to your stories.`,
+    confirmText: "Import",
+  }).then((ok) => {
+    if (!ok) return;
+    addImportedStories([normalized]);
+    openStory(normalized.id);
+    toast("Story imported", "success");
+  });
+}
+
+function importBackupFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = normalizeState(JSON.parse(String(reader.result)));
+      if (!parsed.stories.length) {
+        toast("No stories in file", "error");
+        return;
+      }
+      addImportedStories(parsed.stories);
+      toast(`${parsed.stories.length} ${parsed.stories.length === 1 ? "story" : "stories"} imported`, "success");
+    } catch (err) {
+      console.warn("Could not import file", err);
+      toast("Invalid backup file", "error");
+    }
+  };
+  reader.readAsText(file);
+}
+
+/* ---------- Live sync (across open tabs) ---------- */
+function broadcastState() {
+  if (syncChannel) syncChannel.postMessage({ clientId: CLIENT_ID, state });
+}
+
+function initSync() {
+  if (typeof BroadcastChannel === "undefined") return;
+  syncChannel = new BroadcastChannel(SYNC_CHANNEL);
+  syncChannel.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.clientId === CLIENT_ID || !data.state) return;
+    state = normalizeState(data.state);
+    if (!document.getElementById("view-dashboard").classList.contains("hidden")) {
+      renderDashboard(document.getElementById("search-input").value);
+    }
+    const editing = document.activeElement && document.activeElement.isContentEditable;
+    if (currentStoryId && !editing) {
+      if (!getCurrentStory()) {
+        document.getElementById("btn-back").click();
+        return;
+      }
+      renderChapters();
+      renderNotes();
+      renderEditor();
+    }
+    setSaveStatus("Synced", "saved");
+  });
+}
+
+/* ---------- Profiles (local sign-in) ---------- */
+function renderProfiles() {
+  document.querySelectorAll(".author-btn").forEach((btn) => {
+    const label = btn.querySelector(".author-label");
+    if (label) label.textContent = authorLabel(btn.dataset.author);
+    btn.title = `Write as ${authorLabel(btn.dataset.author)} — click again to rename`;
+  });
+}
+
+async function renameProfile(key) {
+  const name = await openPrompt({
+    title: "Sign in / rename profile",
+    placeholder: "Your name",
+    defaultValue: authorLabel(key),
+    confirmText: "Save",
+  });
+  if (!name) return;
+  state.profiles[key] = { name };
+  saveState();
+  renderProfiles();
+  renderEditor();
+  toast(`Writing as ${name}`, "success");
+}
+
 /* ---------- Export ---------- */
 function downloadFile(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
@@ -544,20 +1051,85 @@ function downloadFile(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportStory() {
+async function exportStory() {
   const story = getCurrentStory();
   if (!story) return;
+  const format = await openModal({
+    title: "Export story",
+    body: "<p>Choose a format. PDF opens the print dialog.</p>",
+    actions: [
+      { label: "Markdown", value: "md", variant: "" },
+      { label: "Text", value: "txt", variant: "" },
+      { label: "Word", value: "doc", variant: "" },
+      { label: "PDF", value: "pdf", variant: "" },
+      { label: "JSON", value: "json", variant: "primary" },
+    ],
+  });
+  if (!format) return;
+  const name = slugify(story.title);
+  if (format === "md") {
+    downloadFile(`${name}.md`, buildMarkdown(story), "text/markdown");
+  } else if (format === "txt") {
+    downloadFile(`${name}.txt`, buildPlainText(story), "text/plain");
+  } else if (format === "doc") {
+    downloadFile(`${name}.doc`, buildHtmlDocument(story), "application/msword");
+  } else if (format === "pdf") {
+    printStory(story);
+    return;
+  } else if (format === "json") {
+    downloadFile(`${name}.json`, JSON.stringify({ stories: [story] }, null, 2), "application/json");
+  }
+  toast("Story exported", "success");
+}
+
+function buildMarkdown(story) {
   let md = `# ${story.title}\n\n`;
   if (story.description) md += `> ${story.description}\n\n`;
   story.chapters.forEach((ch, idx) => {
     md += `## ${ch.title || "Chapter " + (idx + 1)}\n\n`;
     ch.paragraphs.forEach((p) => {
-      const label = AUTHOR_LABELS[p.author] || p.author;
-      md += `**[${label}]** ${p.text}\n\n`;
+      const body = p.html ? htmlToMarkdown(p.html) : p.text;
+      md += `**[${authorLabel(p.author)}]** ${body}\n\n`;
     });
   });
-  downloadFile(`${slugify(story.title)}.md`, md, "text/markdown");
-  toast("Story exported", "success");
+  return md;
+}
+
+function buildPlainText(story) {
+  let out = `${story.title}\n\n`;
+  if (story.description) out += `${story.description}\n\n`;
+  story.chapters.forEach((ch, idx) => {
+    out += `${ch.title || "Chapter " + (idx + 1)}\n\n`;
+    ch.paragraphs.forEach((p) => {
+      out += `[${authorLabel(p.author)}] ${p.text}\n\n`;
+    });
+  });
+  return out;
+}
+
+function buildHtmlDocument(story) {
+  let body = `<h1>${escapeHtml(story.title)}</h1>`;
+  if (story.description) body += `<p><em>${escapeHtml(story.description)}</em></p>`;
+  story.chapters.forEach((ch, idx) => {
+    body += `<h2>${escapeHtml(ch.title || "Chapter " + (idx + 1))}</h2>`;
+    ch.paragraphs.forEach((p) => {
+      const html = p.html ? sanitizeHtml(p.html) : escapeHtml(p.text);
+      body += `<p><strong>[${escapeHtml(authorLabel(p.author))}]</strong> ${html}</p>`;
+    });
+  });
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${escapeHtml(story.title)}</title></head><body>${body}</body></html>`;
+}
+
+function printStory(story) {
+  const win = window.open("", "_blank");
+  if (!win) {
+    toast("Allow pop-ups to export PDF", "error");
+    return;
+  }
+  win.document.write(buildHtmlDocument(story));
+  win.document.close();
+  win.focus();
+  win.print();
 }
 
 /* ---------- Theme ---------- */
@@ -595,10 +1167,18 @@ async function createNewStory() {
     confirmText: "Create",
   });
 
+  const tagsInput = await openPrompt({
+    title: "Tags (optional, comma separated)",
+    placeholder: "fantasy, adventure",
+    confirmText: "Create",
+  });
+
   const story = {
     id: uid(),
     title,
     description: description || "",
+    tags: parseTags(tagsInput || ""),
+    notes: [],
     createdAt: Date.now(),
     updatedAt: Date.now(),
     chapters: [
@@ -615,6 +1195,37 @@ async function createNewStory() {
   renderDashboard(document.getElementById("search-input").value);
   openStory(story.id);
   toast("Story created", "success");
+}
+
+async function editStoryDetails() {
+  const story = getCurrentStory();
+  if (!story) return;
+  const title = await openPrompt({
+    title: "Story title",
+    defaultValue: story.title,
+    confirmText: "Next",
+  });
+  if (!title) return;
+  const description = await openPrompt({
+    title: "Description",
+    defaultValue: story.description || "",
+    confirmText: "Next",
+  });
+  if (description === null) return;
+  const tags = await openPrompt({
+    title: "Tags (comma separated)",
+    defaultValue: (story.tags || []).join(", "),
+    confirmText: "Save",
+  });
+  if (tags === null) return;
+  story.title = title;
+  story.description = description;
+  story.tags = parseTags(tags);
+  story_updated(null);
+  saveState();
+  document.getElementById("story-title").textContent = story.title;
+  document.getElementById("story-desc").textContent = story.description || "";
+  toast("Story updated", "success");
 }
 
 document.getElementById("btn-back").addEventListener("click", () => {
@@ -667,6 +1278,32 @@ document.getElementById("btn-add-paragraph").addEventListener("click", () => {
 });
 
 document.getElementById("btn-history").addEventListener("click", showHistory);
+document.getElementById("btn-share").addEventListener("click", shareStory);
+document.getElementById("btn-edit-story").addEventListener("click", editStoryDetails);
+document.getElementById("btn-new-note").addEventListener("click", () => {
+  const story = getCurrentStory();
+  if (!story) return;
+  const note = { id: uid(), title: "", text: "" };
+  story.notes.push(note);
+  story_updated(null);
+  saveState();
+  renderNotes();
+  openNoteEditor(note);
+});
+document.getElementById("btn-import").addEventListener("click", () => {
+  document.getElementById("import-file").click();
+});
+document.getElementById("import-file").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  if (file) importBackupFile(file);
+  event.target.value = "";
+});
+document.querySelectorAll(".rt-btn").forEach((btn) => {
+  btn.addEventListener("mousedown", (event) => event.preventDefault());
+  btn.addEventListener("click", () => {
+    document.execCommand(btn.dataset.cmd, false, null);
+  });
+});
 document.getElementById("btn-export").addEventListener("click", exportStory);
 document.getElementById("btn-focus").addEventListener("click", toggleFocus);
 document.getElementById("btn-exit-focus").addEventListener("click", toggleFocus);
@@ -683,6 +1320,10 @@ document.getElementById("search-input").addEventListener("input", (event) => {
 
 document.querySelectorAll(".author-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (btn.classList.contains("active")) {
+      renameProfile(btn.dataset.author);
+      return;
+    }
     currentAuthor = btn.dataset.author;
     document.querySelectorAll(".author-btn").forEach((other) => {
       const active = other === btn;
@@ -717,5 +1358,15 @@ window.addEventListener("beforeunload", () => {
 /* ---------- Init ---------- */
 (function init() {
   applyTheme(readStorage(THEME_KEY) || "light");
+  document.execCommand("styleWithCSS", false, false);
+  state.stats.lastTotal = state.stories.reduce((sum, s) => sum + totalStoryWords(s), 0);
+  renderProfiles();
   renderDashboard();
+  initSync();
+  importSharedStory();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service worker registration failed", err);
+    });
+  }
 })();
