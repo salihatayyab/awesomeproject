@@ -7,7 +7,7 @@
   <title>StoryTogether — Collaborative Writing</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -22,10 +22,12 @@
     <div class="topbar-actions">
       <div class="author-switch" role="group" aria-label="Writing as">
         <button class="author-btn active" data-author="you" aria-pressed="true">
-          <span class="author-dot you"></span> You
+          <span class="author-dot you"></span>
+          <span class="author-label">You</span>
         </button>
         <button class="author-btn" data-author="friend" aria-pressed="false">
-          <span class="author-dot friend"></span> Friend
+          <span class="author-dot friend"></span>
+          <span class="author-label">Friend</span>
         </button>
       </div>
       <button id="btn-theme" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
@@ -58,7 +60,10 @@
       </div>
       <div id="stories-list" class="stories-list"></div>
       <div id="empty-stories" class="empty-state hidden">
-        <div class="empty-icon" aria-hidden="true">📖</div>
+        <svg class="empty-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
         <h3 id="empty-title">No stories yet</h3>
         <p id="empty-message">Start your first collaborative story with a friend.</p>
         <button class="btn-primary" id="btn-empty-create">Create a Story</button>
