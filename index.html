@@ -1,33 +1,78 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="StoryTogether — write stories with your friend in one place." />
   <title>StoryTogether — Collaborative Writing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">📖 StoryTogether</div>
-    <div class="author-switch">
-      <span>Writing as</span>
-      <button class="author-btn active" data-author="you">You</button>
-      <button class="author-btn" data-author="friend">Friend</button>
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+      </svg>
+      <span>StoryTogether</span>
+    </div>
+    <div class="topbar-actions">
+      <div class="author-switch" role="group" aria-label="Writing as">
+        <button class="author-btn active" data-author="you" aria-pressed="true">
+          <span class="author-dot you"></span> You
+        </button>
+        <button class="author-btn" data-author="friend" aria-pressed="false">
+          <span class="author-dot friend"></span> Friend
+        </button>
+      </div>
+      <button id="btn-theme" class="icon-btn" title="Toggle theme" aria-label="Toggle theme">
+        <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
     </div>
   </header>
 
   <main>
     <section id="view-dashboard" class="view">
       <div class="view-header">
-        <h1>Your Stories</h1>
+        <div>
+          <h1>Your Stories</h1>
+          <p class="subtitle">Write together, one paragraph at a time.</p>
+        </div>
         <button id="btn-new-story" class="btn-primary">+ New Story</button>
       </div>
+      <div class="search-bar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <input id="search-input" type="search" placeholder="Search stories..." aria-label="Search stories" />
+      </div>
       <div id="stories-list" class="stories-list"></div>
-      <p id="empty-stories" class="empty">No stories yet. Click "New Story" to start writing together.</p>
+      <div id="empty-stories" class="empty-state hidden">
+        <div class="empty-icon" aria-hidden="true">📖</div>
+        <h3 id="empty-title">No stories yet</h3>
+        <p id="empty-message">Start your first collaborative story with a friend.</p>
+        <button class="btn-primary" id="btn-empty-create">Create a Story</button>
+      </div>
     </section>
 
     <section id="view-story" class="view hidden">
-      <button id="btn-back" class="btn-ghost">← Back to stories</button>
+      <div class="story-header">
+        <button id="btn-back" class="btn-ghost">← Back</button>
+        <div class="story-header-actions">
+          <button id="btn-export" class="btn-ghost small">Export</button>
+          <button id="btn-history" class="btn-ghost small">History</button>
+        </div>
+      </div>
       <h1 id="story-title"></h1>
       <p id="story-desc" class="story-desc"></p>
 
@@ -35,22 +80,49 @@
         <aside class="chapters">
           <div class="chapters-header">
             <h3>Chapters</h3>
-            <button id="btn-new-chapter" class="btn-ghost small">+ Add</button>
+            <button id="btn-new-chapter" class="btn-ghost small" aria-label="Add chapter">+</button>
           </div>
           <ul id="chapters-list"></ul>
         </aside>
 
         <div class="editor-panel">
-          <input id="chapter-title" class="chapter-title-input" placeholder="Chapter title..." />
+          <div class="editor-header">
+            <input id="chapter-title" class="chapter-title-input" placeholder="Chapter title..." />
+            <button id="btn-focus" class="icon-btn" title="Focus mode" aria-label="Focus mode">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"></path>
+              </svg>
+            </button>
+          </div>
           <div id="editor" class="editor"></div>
           <div class="editor-actions">
-            <button id="btn-add-paragraph" class="btn-primary small">+ New Paragraph</button>
-            <span id="save-status" class="save-status">Saved</span>
+            <button id="btn-add-paragraph" class="btn-primary small">+ Paragraph</button>
+            <div class="editor-meta">
+              <span id="word-count" class="meta-text">0 words</span>
+              <span class="meta-divider">·</span>
+              <span id="save-status" class="save-status">Saved</span>
+            </div>
           </div>
         </div>
       </div>
     </section>
   </main>
+
+  <button id="btn-exit-focus" class="exit-focus-btn hidden">Exit Focus (Esc)</button>
+
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" data-modal-cancel="true"></div>
+    <div class="modal" role="document">
+      <div class="modal-header">
+        <h2 id="modal-title"></h2>
+        <button id="modal-close" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>
