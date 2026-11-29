@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StoryTogether — Collaborative Writing</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">📖 StoryTogether</div>
+    <div class="author-switch">
+      <span>Writing as</span>
+      <button class="author-btn active" data-author="you">You</button>
+      <button class="author-btn" data-author="friend">Friend</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="view-dashboard" class="view">
+      <div class="view-header">
+        <h1>Your Stories</h1>
+        <button id="btn-new-story" class="btn-primary">+ New Story</button>
+      </div>
+      <div id="stories-list" class="stories-list"></div>
+      <p id="empty-stories" class="empty">No stories yet. Click "New Story" to start writing together.</p>
+    </section>
+
+    <section id="view-story" class="view hidden">
+      <button id="btn-back" class="btn-ghost">← Back to stories</button>
+      <h1 id="story-title"></h1>
+      <p id="story-desc" class="story-desc"></p>
+
+      <div class="story-layout">
+        <aside class="chapters">
+          <div class="chapters-header">
+            <h3>Chapters</h3>
+            <button id="btn-new-chapter" class="btn-ghost small">+ Add</button>
+          </div>
+          <ul id="chapters-list"></ul>
+        </aside>
+
+        <div class="editor-panel">
+          <input id="chapter-title" class="chapter-title-input" placeholder="Chapter title..." />
+          <div id="editor" class="editor"></div>
+          <div class="editor-actions">
+            <button id="btn-add-paragraph" class="btn-primary small">+ New Paragraph</button>
+            <span id="save-status" class="save-status">Saved</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
